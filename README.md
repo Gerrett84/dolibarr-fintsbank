@@ -1,10 +1,10 @@
 # Dolibarr FinTS Bank Module
 
-**Version 2.3.5** | Automatischer Kontoabruf per FinTS/HBCI
+**Version 2.4.0** | Automatischer Kontoabruf per FinTS/HBCI
 
 [![Dolibarr](https://img.shields.io/badge/Dolibarr-18.0%2B-blue.svg)](https://www.dolibarr.org)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
-[![PHP](https://img.shields.io/badge/PHP-7.4%2B-purple.svg)](https://www.php.net)
+[![PHP](https://img.shields.io/badge/PHP-8.0%2B-purple.svg)](https://www.php.net)
 
 > ⚠️ **Hinweis:** Die Installation und Nutzung dieses Moduls erfolgt auf eigene Verantwortung. Es wird empfohlen, vor der Installation ein Backup der Datenbank und des Dolibarr-Verzeichnisses zu erstellen.
 
@@ -104,7 +104,7 @@ chown -R www-data:www-data /var/www/dolibarr/htdocs/custom/fintsbank
 
 **Voraussetzungen:**
 - Dolibarr 18.0+
-- PHP 7.4+ mit OpenSSL, cURL, mbstring
+- PHP 8.0+ mit OpenSSL, cURL, mbstring
 - Composer (nur für Variante B)
 
 ---
@@ -211,6 +211,12 @@ Bei der Zuordnung wird automatisch:
 ---
 
 ## Changelog
+
+### v2.4.0 (2026-12-20)
+- **Kontoabruf auch bei Banken ohne MT940** (#3, danke an b12f) - Die php-fints-Bibliothek ist auf Version 4.2 aktualisiert. Manche Banken (u. a. Volksbanken) liefern Umsätze nur noch im Format CAMT; der Abruf brach dort mit „The server does not support any HIKAZS versions“ ab. Jetzt weicht er automatisch auf CAMT aus, auch wenn die Bank dabei eine TAN verlangt.
+- **Voraussetzung jetzt PHP 8.0** (vorher 7.4), wie von php-fints 4 verlangt.
+- Bei Banken mit MT940 (z. B. Commerzbank) ändert sich nichts: bereits importierte Buchungen werden weiter erkannt, ein erneuter Abruf legt keine Dopplungen an.
+- Hinweis bei der Umstellung auf CAMT: Buchungen, die früher per MT940 importiert wurden, können ein zweites Mal erscheinen, wenn der Abrufzeitraum weit zurückreicht. Den Abruf deshalb ab dem letzten Abruf starten (Vorgabe).
 
 ### v2.3.5 (2026-11-25)
 - Fix: Kontoabruf brach mit „Declaration of Psr\Log\NullLogger::log(...) must be compatible with Psr\Log\LoggerInterface::log(...)“ ab, wenn Dolibarr oder ein anderes Modul die Logging-Schnittstelle psr/log bereits in einer anderen Version geladen hatte (#2). Die Psr\Log-Klassen werden jetzt immer aus derselben Kopie geladen.
