@@ -4,8 +4,8 @@
     "type": "dolibarr-module",
     "license": "GPL-3.0-or-later",
     "require": {
-        "php": ">=7.4",
-        "nemiah/php-fints": "^3.0"
+        "php": ">=8.0",
+        "nemiah/php-fints": "^4.2"
     },
     "autoload": {
         "psr-4": {

@@ -53,7 +53,7 @@ class modFintsBank extends DolibarrModules
         $this->descriptionlong = "Retrieve bank statements automatically using FinTS (formerly HBCI). Supports German banks including Commerzbank, Sparkasse, Volksbank and others.";
 
         // Version
-        $this->version = '2.3.5';
+        $this->version = '2.4.0';
 
         // Editor
         $this->editor_name = 'Gerrett84';
@@ -70,7 +70,7 @@ class modFintsBank extends DolibarrModules
         $this->requiredby = array();
         $this->conflictwith = array();
         $this->langfiles = array("fintsbank@fintsbank");
-        $this->phpmin = array(7, 4);
+        $this->phpmin = array(8, 0);
         $this->need_dolibarr_version = array(18, 0);
 
         // Constants

@@ -10,7 +10,7 @@
 /**
  * \file       class/fintsservice.class.php
  * \ingroup    fintsbank
- * \brief      FinTS connection and sync service (php-fints 3.x compatible)
+ * \brief      FinTS connection and sync service (php-fints 4.x compatible)
  */
 
 // Load php-fints library if available
@@ -30,7 +30,7 @@ use Fhp\Options\FinTsOptions;
 use Fhp\Options\Credentials;
 
 /**
- * Class FintsService - Handles FinTS connections and synchronization (php-fints 3.x)
+ * Class FintsService - Handles FinTS connections and synchronization (php-fints 4.x)
  */
 class FintsService
 {
@@ -122,7 +122,7 @@ class FintsService
         try {
             error_log("FinTS: Connecting to " . $account->fints_url);
 
-            // Create FinTS options (php-fints 3.x API)
+            // Create FinTS options (php-fints 4.x API)
             $options = new FinTsOptions();
             $options->url = $account->fints_url;
             $options->bankCode = $account->bank_code;
@@ -220,7 +220,7 @@ class FintsService
             $_SESSION[self::SESSION_KEY . '_from_date'] = $fromDate->format('Y-m-d');
             $_SESSION[self::SESSION_KEY . '_to_date'] = $toDate ? $toDate->format('Y-m-d') : null;
 
-            // Select TAN mode first (required for php-fints 3.x)
+            // Select TAN mode first (required for php-fints 4.x)
             $tanModes = $this->fints->getTanModes();
             if (empty($tanModes)) {
                 return array('success' => false, 'error' => 'No TAN modes available from bank');
