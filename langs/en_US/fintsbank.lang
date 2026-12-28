@@ -132,3 +132,12 @@ ErrorUnmatchBankLineReconciled=Cannot remove the match: the bank entry is alread
 ErrorUnmatchBankLineInAccounting=Cannot remove the match: the bank entry has already been transferred to accounting.
 AssignRemainder=Assign remaining amount to further invoices
 Remainder=Remaining
+
+# 2.5.0: confirmation in the banking app (decoupled TAN modes, e.g. DKB App)
+ConfirmInApp=Please confirm in your banking app
+ConfirmInAppHelp=Your bank has sent a request to your banking app. Please open the app and confirm it, the sync then continues by itself.
+WaitingForAppConfirmation=Waiting for the confirmation in the app …
+CheckingAppConfirmation=Checking with the bank …
+IHaveConfirmedInApp=I have confirmed in the app
+AppConfirmationNotYet=The bank has not received a confirmation yet. Please confirm in the app and click "I have confirmed in the app" again.
+AppConfirmationTimeout=No confirmation yet. Please confirm in the app, then click "I have confirmed in the app".

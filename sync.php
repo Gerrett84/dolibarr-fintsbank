@@ -178,6 +178,23 @@ if ($id > 0) {
     print '</div>'; // card
     print '</div>'; // step-tan
 
+    // Step 2b: Confirmation in the banking app, e.g. DKB App, pushTAN 2.0, SecureGo plus (hidden initially)
+    print '<div id="step-app" class="sync-step" style="display: none;">';
+    print '<div class="card" style="padding: 20px; background: #e8f4fd; border-radius: 8px;">';
+    print '<h3><i class="fas fa-mobile-alt"></i> '.$langs->trans("ConfirmInApp").'</h3>';
+    print '<p id="app-instructions">'.$langs->trans("ConfirmInAppHelp").'</p>';
+    print '<p id="app-challenge" style="font-style: italic;"></p>';
+    print '<p><i id="app-spinner" class="fas fa-spinner fa-spin"></i> <span id="app-status">'.$langs->trans("WaitingForAppConfirmation").'</span></p>';
+    print '<button type="button" id="btn-app-confirmed" class="button" disabled>';
+    print '<i class="fas fa-check"></i> '.$langs->trans("IHaveConfirmedInApp");
+    print '</button>';
+    print ' ';
+    print '<button type="button" id="btn-app-cancel" class="button button-cancel">';
+    print $langs->trans("Cancel");
+    print '</button>';
+    print '</div>'; // card
+    print '</div>'; // step-app
+
     // Step 3: Loading (hidden initially)
     print '<div id="step-loading" class="sync-step" style="display: none;">';
     print '<div class="card" style="padding: 40px; text-align: center;">';
@@ -246,6 +263,156 @@ if ($id > 0) {
         });
     }
 
+    var syncToken = "'.newToken().'";
+    var TXT_SYNC_FAILED = "'.dol_escape_js($langs->transnoentities("ErrorSyncFailed"), 2).'";
+    var TXT_SYNC_OK = "'.dol_escape_js($langs->transnoentities("SyncSuccessful"), 2).'";
+    var TXT_ENTER_TAN = "'.dol_escape_js($langs->transnoentities("EnterTANFromApp"), 2).'";
+    var TXT_SCAN_PHOTOTAN = "'.dol_escape_js($langs->transnoentities("ScanPhotoTAN"), 2).'";
+    var TXT_APP_HELP = "'.dol_escape_js($langs->transnoentities("ConfirmInAppHelp"), 2).'";
+    var TXT_APP_WAITING = "'.dol_escape_js($langs->transnoentities("WaitingForAppConfirmation"), 2).'";
+    var TXT_APP_CHECKING = "'.dol_escape_js($langs->transnoentities("CheckingAppConfirmation"), 2).'";
+    var TXT_APP_NOT_YET = "'.dol_escape_js($langs->transnoentities("AppConfirmationNotYet"), 2).'";
+    var TXT_APP_TIMEOUT = "'.dol_escape_js($langs->transnoentities("AppConfirmationTimeout"), 2).'";
+
+    // Confirmation in the banking app: the page asks the bank again until the step is confirmed
+    var appTimer = null;
+    var appEnableTimer = null;
+    var appBusy = false;
+    var appAutoPoll = true;
+    var appChecks = 0;
+    var appMaxChecks = 0;
+    var appInterval = 3;
+    var appDeadline = 0;
+    var APP_MAX_WAIT_MS = 5 * 60 * 1000;
+
+    function postSync(body) {
+        return fetch(ajaxUrl, {
+            method: "POST",
+            headers: {"Content-Type": "application/x-www-form-urlencoded"},
+            body: body + "&token=" + syncToken
+        }).then(fintsParseResponse);
+    }
+
+    function stopAppPolling() {
+        if (appTimer) {
+            clearTimeout(appTimer);
+            appTimer = null;
+        }
+        if (appEnableTimer) {
+            clearTimeout(appEnableTimer);
+            appEnableTimer = null;
+        }
+    }
+
+    function setAppStatus(text, busy) {
+        document.getElementById("app-status").textContent = text;
+        document.getElementById("app-spinner").style.display = busy ? "inline-block" : "none";
+    }
+
+    // Show what the bank answered: TAN entry, confirmation in the banking app, result or error
+    function handleSyncResult(data) {
+        if (!data.success) {
+            stopAppPolling();
+            showError(data.error || TXT_SYNC_FAILED);
+            return;
+        }
+        if (!data.needsTan) {
+            stopAppPolling();
+            showSuccess(data.message || TXT_SYNC_OK);
+            return;
+        }
+        if (data.decoupled) {
+            showAppStep(data);
+            return;
+        }
+        stopAppPolling();
+        showTanStep(data);
+    }
+
+    function showTanStep(data) {
+        var imageBox = document.getElementById("phototan-image");
+        if (data.challengeImage) {
+            var mimeType = data.challengeMimeType || "image/png";
+            document.getElementById("phototan-img").src = "data:" + mimeType + ";base64," + data.challengeImage;
+            imageBox.style.display = "block";
+        } else {
+            imageBox.style.display = "none";
+        }
+        var instructions = document.getElementById("tan-instructions");
+        if (data.tanMediumName) {
+            instructions.textContent = data.tanMediumName + ": " + TXT_ENTER_TAN;
+        } else if (data.challenge && !data.challengeImage) {
+            instructions.textContent = data.challenge;
+        } else {
+            instructions.textContent = TXT_SCAN_PHOTOTAN;
+        }
+        document.getElementById("tan").value = "";
+        showStep("step-tan");
+        document.getElementById("tan").focus();
+    }
+
+    function showAppStep(data) {
+        document.getElementById("app-instructions").textContent = (data.tanModeName ? data.tanModeName + ": " : "") + TXT_APP_HELP;
+        document.getElementById("app-challenge").textContent = data.challenge || "";
+        showStep("step-app");
+
+        if (!data.pending) {
+            // New confirmation request (login, account list or statement)
+            stopAppPolling();
+            appChecks = 0;
+            appMaxChecks = data.maxChecks || 0;
+            appInterval = Math.max(2, data.checkInterval || 3);
+            appAutoPoll = data.autoPoll !== false;
+            appDeadline = Date.now() + APP_MAX_WAIT_MS;
+            var firstDelay = Math.max(1, data.firstCheckDelay || 5) * 1000;
+            var button = document.getElementById("btn-app-confirmed");
+            button.disabled = true;
+            appEnableTimer = setTimeout(function() { button.disabled = false; }, firstDelay);
+            setAppStatus(TXT_APP_WAITING, appAutoPoll);
+            if (appAutoPoll) {
+                appTimer = setTimeout(checkAppConfirmation, firstDelay);
+            }
+            return;
+        }
+
+        // Still waiting for the confirmation
+        if (appAutoPoll && Date.now() < appDeadline && (appMaxChecks === 0 || appChecks < appMaxChecks)) {
+            setAppStatus(TXT_APP_WAITING, true);
+            appTimer = setTimeout(checkAppConfirmation, appInterval * 1000);
+        } else if (appAutoPoll) {
+            setAppStatus(TXT_APP_TIMEOUT, false);
+        } else {
+            setAppStatus(TXT_APP_NOT_YET, false);
+        }
+    }
+
+    function checkAppConfirmation() {
+        appTimer = null;
+        if (appBusy) {
+            return;
+        }
+        appBusy = true;
+        appChecks++;
+        postSync("action=decoupled")
+        .then(function(data) {
+            appBusy = false;
+            handleSyncResult(data);
+        })
+        .catch(function(error) {
+            appBusy = false;
+            stopAppPolling();
+            showError(error.message);
+        });
+    }
+
+    function cancelSync() {
+        stopAppPolling();
+        postSync("action=cancel").catch(function() {});
+        showStep("step-pin");
+        document.getElementById("pin").value = "";
+        document.getElementById("tan").value = "";
+    }
+
     // Start sync button
     document.getElementById("btn-start-sync").addEventListener("click", function() {
         var pin = document.getElementById("pin").value;
@@ -258,34 +425,8 @@ if ($id > 0) {
 
         showLoading("'.$langs->trans("Connecting").'...");
 
-        fetch(ajaxUrl, {
-            method: "POST",
-            headers: {"Content-Type": "application/x-www-form-urlencoded"},
-            body: "action=start&id=" + accountId + "&pin=" + encodeURIComponent(pin) + "&sync_from=" + syncFrom + "&token='.newToken().'"
-        })
-        .then(fintsParseResponse)
-        .then(data => {
-            if (data.success) {
-                if (data.needsTan) {
-                    // Show TAN step
-                    if (data.challengeImage) {
-                        var mimeType = data.challengeMimeType || "image/png";
-                        document.getElementById("phototan-img").src = "data:" + mimeType + ";base64," + data.challengeImage;
-                        document.getElementById("phototan-image").style.display = "block";
-                    }
-                    if (data.tanMediumName) {
-                        document.getElementById("tan-instructions").textContent = data.tanMediumName + ": " + "'.$langs->trans("EnterTANFromApp").'";
-                    }
-                    showStep("step-tan");
-                    document.getElementById("tan").focus();
-                } else {
-                    // Sync complete
-                    showSuccess(data.message || "'.$langs->trans("SyncSuccessful").'");
-                }
-            } else {
-                showError(data.error || "'.$langs->trans("ErrorSyncFailed").'");
-            }
-        })
+        postSync("action=start&id=" + accountId + "&pin=" + encodeURIComponent(pin) + "&sync_from=" + syncFrom)
+        .then(handleSyncResult)
         .catch(error => {
             showError(error.message);
         });
@@ -302,35 +443,34 @@ if ($id > 0) {
 
         showLoading("'.$langs->trans("Processing").'...");
 
-        fetch(ajaxUrl, {
-            method: "POST",
-            headers: {"Content-Type": "application/x-www-form-urlencoded"},
-            body: "action=tan&tan=" + encodeURIComponent(tan) + "&token='.newToken().'"
-        })
-        .then(fintsParseResponse)
-        .then(data => {
-            if (data.success) {
-                if (data.needsTan) {
-                    // Another TAN needed (rare)
-                    showStep("step-tan");
-                } else {
-                    showSuccess(data.message || data.imported + " '.$langs->trans("TransactionsImported").'");
-                }
-            } else {
-                showError(data.error || "'.$langs->trans("ErrorInvalidTAN").'");
+        postSync("action=tan&tan=" + encodeURIComponent(tan))
+        .then(function(data) {
+            if (!data.success && !data.error) {
+                data.error = "'.$langs->trans("ErrorInvalidTAN").'";
             }
+            handleSyncResult(data);
         })
         .catch(error => {
             showError(error.message);
         });
     });
 
-    // Cancel button
-    document.getElementById("btn-cancel").addEventListener("click", function() {
-        showStep("step-pin");
-        document.getElementById("pin").value = "";
-        document.getElementById("tan").value = "";
+    // Confirmed in the app: ask the bank now
+    document.getElementById("btn-app-confirmed").addEventListener("click", function() {
+        if (appBusy) {
+            return;
+        }
+        if (appTimer) {
+            clearTimeout(appTimer);
+            appTimer = null;
+        }
+        setAppStatus(TXT_APP_CHECKING, true);
+        checkAppConfirmation();
     });
+
+    // Cancel buttons
+    document.getElementById("btn-cancel").addEventListener("click", cancelSync);
+    document.getElementById("btn-app-cancel").addEventListener("click", cancelSync);
 
     // Retry button
     document.getElementById("btn-retry").addEventListener("click", function() {
