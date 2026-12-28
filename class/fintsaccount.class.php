@@ -109,7 +109,7 @@ class FintsAccount extends CommonObject
      * Known FinTS URLs for German banks
      */
     public static $bankUrls = array(
-        '12030000' => array('name' => 'Deutsche Kreditbank (DKB)', 'url' => 'https://banking-dkb.s-fints-pt-dkb.de/fints30'),
+        '12030000' => array('name' => 'Deutsche Kreditbank (DKB)', 'url' => 'https://fints.dkb.de/fints'),
         '20041111' => array('name' => 'Commerzbank', 'url' => 'https://fints.commerzbank.de/fints'),
         '37040044' => array('name' => 'Commerzbank', 'url' => 'https://fints.commerzbank.de/fints'),
         '50040000' => array('name' => 'Commerzbank', 'url' => 'https://fints.commerzbank.de/fints'),

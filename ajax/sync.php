@@ -189,6 +189,16 @@ switch ($action) {
         fintsJsonOut($result);
         break;
 
+    case 'decoupled':
+        // Ask the bank whether the step was confirmed in the banking app (polled by the page)
+        fintsJsonOut($service->checkDecoupled());
+        break;
+
+    case 'cancel':
+        // Drop the pending sync state (PIN, dialog) of this session
+        fintsJsonOut($service->cancelSync());
+        break;
+
     default:
         fintsJsonOut(array('success' => false, 'error' => 'Unknown action'));
 }

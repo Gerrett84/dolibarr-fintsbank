@@ -1,6 +1,6 @@
 # Dolibarr FinTS Bank Module
 
-**Version 2.4.0** | Automatischer Kontoabruf per FinTS/HBCI
+**Version 2.5.0** | Automatischer Kontoabruf per FinTS/HBCI
 
 [![Dolibarr](https://img.shields.io/badge/Dolibarr-18.0%2B-blue.svg)](https://www.dolibarr.org)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
@@ -8,7 +8,7 @@
 
 > ⚠️ **Hinweis:** Die Installation und Nutzung dieses Moduls erfolgt auf eigene Verantwortung. Es wird empfohlen, vor der Installation ein Backup der Datenbank und des Dolibarr-Verzeichnisses zu erstellen.
 
-> ℹ️ **TAN-Verfahren:** Dieses Modul unterstützt derzeit nur **photoTAN**. Andere TAN-Verfahren (pushTAN, chipTAN, etc.) werden aktuell nicht unterstützt.
+> ℹ️ **TAN-Verfahren:** Dieses Modul unterstützt **photoTAN** (TAN eingeben) und die **Freigabe in der Banking-App** (z. B. DKB-App: Vorgang in der App bestätigen, der Abruf geht danach von selbst weiter). chipTAN mit TAN-Generator wird nicht unterstützt.
 
 ---
 
@@ -16,7 +16,7 @@
 
 ### Kontoabruf per FinTS
 - **Automatischer Abruf** - Kontoauszuege direkt von der Bank abrufen
-- **TAN-Unterstuetzung** - photoTAN
+- **TAN-Unterstuetzung** - photoTAN und Freigabe in der Banking-App (z. B. DKB-App)
 - **Mehrere Konten** - Beliebig viele Bankverbindungen verwalten
 - **Korrekte Vorzeichen** - Einnahmen positiv, Ausgaben negativ
 
@@ -129,7 +129,7 @@ chown -R www-data:www-data /var/www/dolibarr/htdocs/custom/fintsbank
 | Sparkassen | `https://banking-[blz].s-fints-pt-[region].de/fints30` |
 | Volksbank | Je nach Institut unterschiedlich |
 | Postbank | `https://hbci.postbank.de/banking/hbci` |
-| DKB | `https://banking-dkb.s-fints-pt-dkb.de/fints30` |
+| DKB | `https://fints.dkb.de/fints` (BLZ 12030000, Anmeldename und Passwort wie im DKB-Banking) |
 | ING | `https://fints.ing.de/fints/` |
 
 ---
@@ -199,6 +199,7 @@ Bei der Zuordnung wird automatisch:
 - Richtiges TAN-Verfahren aktiviert?
 - photoTAN-App aktuell?
 - Push-Benachrichtigung erhalten?
+- Freigabe in der App (z. B. DKB): Die App muss bei der Bank als Freigabe-Gerät eingerichtet sein. Die DKB verlangt bei jedem Abruf zwei Freigaben (Anmeldung und Umsätze).
 
 **Import-Fehler?**
 - Dolibarr-Bankkonto mit FinTS-Konto verknuepft?
@@ -211,6 +212,12 @@ Bei der Zuordnung wird automatisch:
 ---
 
 ## Changelog
+
+### v2.5.0 (2026-12-28)
+- **Freigabe in der Banking-App** - Banken mit App-Freigabe statt TAN-Eingabe (z. B. DKB-App) werden unterstützt: Die Abrufseite zeigt „Bitte in der App bestätigen“, fragt im Takt der Bank nach, ob bestätigt wurde, und setzt den Abruf danach selbst fort. Zusätzlich gibt es den Knopf „Ich habe in der App bestätigt“; „Abbrechen“ verwirft den Abruf auch auf dem Server.
+- Verlangt die Bank schon für die Kontenliste eine Freigabe, wird auch das unterstützt (vorher Abbruch mit „not supported yet“).
+- Jeder Abruf startet mit einem frischen Dialog; die PIN wird nach jedem Abruf aus der Sitzung gelöscht, auch wenn keine TAN nötig war.
+- DKB-Adresse in der Tabelle der FinTS-URLs aktualisiert (`https://fints.dkb.de/fints`).
 
 ### v2.4.0 (2026-12-20)
 - **Kontoabruf auch bei Banken ohne MT940** (#3, danke an b12f) - Die php-fints-Bibliothek ist auf Version 4.2 aktualisiert. Manche Banken (u. a. Volksbanken) liefern Umsätze nur noch im Format CAMT; der Abruf brach dort mit „The server does not support any HIKAZS versions“ ab. Jetzt weicht er automatisch auf CAMT aus, auch wenn die Bank dabei eine TAN verlangt.

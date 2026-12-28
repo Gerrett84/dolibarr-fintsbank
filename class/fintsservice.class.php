@@ -47,7 +47,7 @@ class FintsService
     /**
      * @var FinTs FinTS connection
      */
-    private $fints;
+    protected $fints;
 
     /**
      * @var string Error message
@@ -133,11 +133,7 @@ class FintsService
             $credentials = Credentials::create($account->username, $pin);
 
             // Create FinTS instance
-            if ($persistedInstance) {
-                $this->fints = FinTs::new($options, $credentials, $persistedInstance);
-            } else {
-                $this->fints = FinTs::new($options, $credentials);
-            }
+            $this->fints = $this->createFinTs($options, $credentials, $persistedInstance);
 
             return true;
         } catch (\Exception $e) {
@@ -145,6 +141,19 @@ class FintsService
             error_log("FinTS Exception: " . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * Create the php-fints instance, new or restored from a persisted state
+     *
+     * @param FinTsOptions $options Connection options
+     * @param Credentials $credentials User name and PIN
+     * @param string|null $persistedInstance Persisted instance data
+     * @return FinTs
+     */
+    protected function createFinTs($options, $credentials, $persistedInstance)
+    {
+        return $persistedInstance ? FinTs::new($options, $credentials, $persistedInstance) : FinTs::new($options, $credentials);
     }
 
     /**
@@ -204,17 +213,15 @@ class FintsService
         }
 
         try {
-            // Get persisted instance from session if available
-            $persistedInstance = isset($_SESSION[self::SESSION_KEY . '_persisted'])
-                ? $_SESSION[self::SESSION_KEY . '_persisted']
-                : null;
+            // Always start with a fresh dialog. State left over from a cancelled or abandoned sync (e.g. a
+            // confirmation in the banking app that never came) must not be reused.
+            $this->clearState();
 
-            // Initialize connection
-            if (!$this->initConnection($this->account, $pin, $persistedInstance)) {
+            if (!$this->initConnection($this->account, $pin)) {
                 return array('success' => false, 'error' => $this->error);
             }
 
-            // Store credentials for TAN continuation
+            // Store credentials and date range for the steps after a TAN or an app confirmation
             $_SESSION[self::SESSION_KEY . '_pin'] = $pin;
             $_SESSION[self::SESSION_KEY . '_account_id'] = $this->account->id;
             $_SESSION[self::SESSION_KEY . '_from_date'] = $fromDate->format('Y-m-d');
@@ -223,137 +230,25 @@ class FintsService
             // Select TAN mode first (required for php-fints 4.x)
             $tanModes = $this->fints->getTanModes();
             if (empty($tanModes)) {
+                $this->clearState();
                 return array('success' => false, 'error' => 'No TAN modes available from bank');
             }
 
-            // Use stored TAN mode or select first available
-            $selectedTanMode = null;
-            $storedTanModeId = isset($_SESSION[self::SESSION_KEY . '_tan_mode']) ? $_SESSION[self::SESSION_KEY . '_tan_mode'] : null;
-
-            if ($storedTanModeId) {
-                foreach ($tanModes as $mode) {
-                    if ($mode->getId() == $storedTanModeId) {
-                        $selectedTanMode = $mode;
-                        break;
-                    }
-                }
-            }
-
-            // If no stored mode or not found, use first available (or prefer photoTAN/pushTAN)
-            if (!$selectedTanMode) {
-                foreach ($tanModes as $mode) {
-                    $modeName = strtolower($mode->getName());
-                    if (strpos($modeName, 'photo') !== false || strpos($modeName, 'push') !== false || strpos($modeName, 'app') !== false) {
-                        $selectedTanMode = $mode;
-                        break;
-                    }
-                }
-                if (!$selectedTanMode) {
-                    $selectedTanMode = $tanModes[0];
-                }
-            }
-
+            $selectedTanMode = $this->chooseTanMode($tanModes);
             $this->fints->selectTanMode($selectedTanMode);
             $_SESSION[self::SESSION_KEY . '_tan_mode'] = $selectedTanMode->getId();
 
-            error_log("FinTS: Selected TAN mode: " . $selectedTanMode->getName());
+            error_log("FinTS: Selected TAN mode: " . $selectedTanMode->getName() . ($selectedTanMode->isDecoupled() ? ' (confirmation in app)' : ''));
 
             // Login first
             $login = $this->fints->login();
             if ($login->needsTan()) {
-                // TAN required for login - return challenge
-                $_SESSION[self::SESSION_KEY . '_persisted'] = $this->fints->persist();
-                $_SESSION[self::SESSION_KEY . '_action'] = serialize($login);
-                $_SESSION[self::SESSION_KEY . '_step'] = 'login';
-
-                $tanRequest = $login->getTanRequest();
-                $result = array(
-                    'success' => true,
-                    'needsTan' => true,
-                    'step' => 'login',
-                    'challenge' => $tanRequest->getChallenge(),
-                    'tanMediumName' => $tanRequest->getTanMediumName(),
-                );
-
-                // Extract and encode challenge image
-                $challengeHhdUc = $tanRequest->getChallengeHhdUc();
-                $imageInfo = $this->extractChallengeImage($challengeHhdUc);
-                if ($imageInfo) {
-                    $result['challengeImage'] = base64_encode($imageInfo['imageData']);
-                    $result['challengeMimeType'] = $imageInfo['mimeType'];
-                    $result['challengeType'] = 'phototan';
-                }
-
-                return $result;
+                return $this->tanRequired($login, 'login');
             }
 
-            // Get SEPA accounts
-            $getSepaAccounts = \Fhp\Action\GetSEPAAccounts::create();
-            $this->fints->execute($getSepaAccounts);
-
-            if ($getSepaAccounts->needsTan()) {
-                return array('success' => false, 'error' => 'TAN required for account list - not supported yet');
-            }
-
-            $sepaAccounts = $getSepaAccounts->getAccounts();
-            if (!$sepaAccounts || count($sepaAccounts) == 0) {
-                return array('success' => false, 'error' => 'No accounts found at bank');
-            }
-
-            // Find matching account
-            $targetAccount = null;
-            foreach ($sepaAccounts as $sepaAccount) {
-                if ($this->account->iban && $sepaAccount->getIban() === $this->account->iban) {
-                    $targetAccount = $sepaAccount;
-                    break;
-                }
-            }
-            if (!$targetAccount) {
-                $targetAccount = $sepaAccounts[0];
-            }
-
-            // Store selected account IBAN
-            $_SESSION[self::SESSION_KEY . '_target_iban'] = $targetAccount->getIban();
-
-            // Get statements
-            if (!$toDate) {
-                $toDate = new \DateTime();
-            }
-
-            $getStatement = \Fhp\Action\GetStatementOfAccount::create($targetAccount, $fromDate, $toDate);
-            $this->fints->execute($getStatement);
-
-            if ($getStatement->needsTan()) {
-                // TAN required - persist state and return challenge
-                $_SESSION[self::SESSION_KEY . '_persisted'] = $this->fints->persist();
-                $_SESSION[self::SESSION_KEY . '_action'] = serialize($getStatement);
-                $_SESSION[self::SESSION_KEY . '_step'] = 'statement';
-
-                $tanRequest = $getStatement->getTanRequest();
-                $result = array(
-                    'success' => true,
-                    'needsTan' => true,
-                    'challenge' => $tanRequest->getChallenge(),
-                    'tanMediumName' => $tanRequest->getTanMediumName(),
-                );
-
-                // Extract and encode challenge image
-                $challengeHhdUc = $tanRequest->getChallengeHhdUc();
-                $imageInfo = $this->extractChallengeImage($challengeHhdUc);
-                if ($imageInfo) {
-                    $result['challengeImage'] = base64_encode($imageInfo['imageData']);
-                    $result['challengeMimeType'] = $imageInfo['mimeType'];
-                    $result['challengeType'] = 'phototan';
-                }
-
-                return $result;
-            }
-
-            // No TAN needed - process statements
-            $statement = $getStatement->getStatement();
-            return $this->processStatements($statement ? array($statement) : array());
-
-        } catch (\Exception $e) {
+            return $this->fetchAccounts();
+        } catch (\Throwable $e) {
+            $this->clearState();
             return array('success' => false, 'error' => $e->getMessage());
         }
     }
@@ -367,158 +262,284 @@ class FintsService
     public function submitTan($tan)
     {
         try {
-            // Load stored state
-            $pin = isset($_SESSION[self::SESSION_KEY . '_pin']) ? $_SESSION[self::SESSION_KEY . '_pin'] : null;
-            $accountId = isset($_SESSION[self::SESSION_KEY . '_account_id']) ? $_SESSION[self::SESSION_KEY . '_account_id'] : null;
-            $persistedInstance = isset($_SESSION[self::SESSION_KEY . '_persisted']) ? $_SESSION[self::SESSION_KEY . '_persisted'] : null;
-            $serializedAction = isset($_SESSION[self::SESSION_KEY . '_action']) ? $_SESSION[self::SESSION_KEY . '_action'] : null;
-            $step = isset($_SESSION[self::SESSION_KEY . '_step']) ? $_SESSION[self::SESSION_KEY . '_step'] : null;
-
-            if (!$pin || !$accountId || !$persistedInstance || !$serializedAction) {
-                return array('success' => false, 'error' => 'Session expired. Please start again.');
-            }
-
-            // Load account
-            $this->account = new FintsAccount($this->db);
-            if ($this->account->fetch($accountId) <= 0) {
-                return array('success' => false, 'error' => 'Account not found');
-            }
-
-            // Reinitialize connection with persisted state
-            // Note: Do NOT call getTanModes() or selectTanMode() here!
-            // The persisted state already contains the TAN mode selection.
-            // Calling these methods would start a new dialog and break the signature.
-            if (!$this->initConnection($this->account, $pin, $persistedInstance)) {
+            $state = $this->restoreState();
+            if (!$state) {
                 return array('success' => false, 'error' => $this->error);
             }
+            list($action, $step) = $state;
 
-            // Restore action
-            $action = unserialize($serializedAction);
+            $tanMode = $this->fints->getSelectedTanMode();
+            if ($tanMode && $tanMode->isDecoupled()) {
+                // Nothing to type in: the bank waits for the confirmation in the app
+                return $this->tanRequired($action, $step);
+            }
 
-            // Submit TAN
             $this->fints->submitTan($action, $tan);
 
             if ($action->needsTan()) {
                 // Another TAN required
-                $_SESSION[self::SESSION_KEY . '_persisted'] = $this->fints->persist();
-                $_SESSION[self::SESSION_KEY . '_action'] = serialize($action);
-
-                $tanRequest = $action->getTanRequest();
-                $result = array(
-                    'success' => true,
-                    'needsTan' => true,
-                    'challenge' => $tanRequest->getChallenge(),
-                    'tanMediumName' => $tanRequest->getTanMediumName(),
-                );
-
-                // Extract and encode challenge image
-                $challengeHhdUc = $tanRequest->getChallengeHhdUc();
-                $imageInfo = $this->extractChallengeImage($challengeHhdUc);
-                if ($imageInfo) {
-                    $result['challengeImage'] = base64_encode($imageInfo['imageData']);
-                    $result['challengeMimeType'] = $imageInfo['mimeType'];
-                    $result['challengeType'] = 'phototan';
-                }
-
-                return $result;
+                return $this->tanRequired($action, $step);
             }
 
-            // TAN accepted - continue based on step
-            if ($step === 'login') {
-                // Login complete, now continue with getting accounts and statements
-                return $this->continueAfterLogin();
-            }
-
-            // Statement step - process the results
-            $this->clearState();
-            $statement = $action->getStatement();
-            return $this->processStatements($statement ? array($statement) : array());
-
-        } catch (\Exception $e) {
+            return $this->continueAfterTan($action, $step);
+        } catch (\Throwable $e) {
             $this->clearState();
             return array('success' => false, 'error' => $e->getMessage());
         }
     }
 
     /**
-     * Continue sync after login TAN is submitted
+     * Ask the bank whether the user has confirmed the pending step in the banking app (decoupled TAN modes such as
+     * the DKB App, pushTAN 2.0 or SecureGo plus) and continue the sync once confirmed
      *
-     * @return array Status array
+     * @return array Status array; 'pending' => true while the confirmation is still outstanding
      */
-    private function continueAfterLogin()
+    public function checkDecoupled()
     {
         try {
-            // Get SEPA accounts
-            $getSepaAccounts = \Fhp\Action\GetSEPAAccounts::create();
-            $this->fints->execute($getSepaAccounts);
+            $state = $this->restoreState();
+            if (!$state) {
+                return array('success' => false, 'error' => $this->error);
+            }
+            list($action, $step) = $state;
 
-            if ($getSepaAccounts->needsTan()) {
-                return array('success' => false, 'error' => 'TAN required for account list - not supported yet');
+            $tanMode = $this->fints->getSelectedTanMode();
+            if (!$tanMode || !$tanMode->isDecoupled()) {
+                // A TAN has to be entered for this TAN mode
+                return $this->tanRequired($action, $step);
             }
 
-            $sepaAccounts = $getSepaAccounts->getAccounts();
-            if (!$sepaAccounts || count($sepaAccounts) == 0) {
-                return array('success' => false, 'error' => 'No accounts found at bank');
-            }
-
-            // Find matching account
-            $targetAccount = null;
-            foreach ($sepaAccounts as $sepaAccount) {
-                if ($this->account->iban && $sepaAccount->getIban() === $this->account->iban) {
-                    $targetAccount = $sepaAccount;
-                    break;
-                }
-            }
-            if (!$targetAccount) {
-                $targetAccount = $sepaAccounts[0];
-            }
-
-            // Get date range from session
-            $fromDateStr = isset($_SESSION[self::SESSION_KEY . '_from_date']) ? $_SESSION[self::SESSION_KEY . '_from_date'] : '-30 days';
-            $toDateStr = isset($_SESSION[self::SESSION_KEY . '_to_date']) ? $_SESSION[self::SESSION_KEY . '_to_date'] : null;
-
-            $fromDate = new \DateTime($fromDateStr);
-            $toDate = $toDateStr ? new \DateTime($toDateStr) : new \DateTime();
-
-            // Get statements
-            $getStatement = \Fhp\Action\GetStatementOfAccount::create($targetAccount, $fromDate, $toDate);
-            $this->fints->execute($getStatement);
-
-            if ($getStatement->needsTan()) {
-                // TAN required - persist state and return challenge
-                $_SESSION[self::SESSION_KEY . '_persisted'] = $this->fints->persist();
-                $_SESSION[self::SESSION_KEY . '_action'] = serialize($getStatement);
-                $_SESSION[self::SESSION_KEY . '_step'] = 'statement';
-
-                $tanRequest = $getStatement->getTanRequest();
-                $result = array(
-                    'success' => true,
-                    'needsTan' => true,
-                    'challenge' => $tanRequest->getChallenge(),
-                    'tanMediumName' => $tanRequest->getTanMediumName(),
-                );
-
-                // Extract and encode challenge image
-                $challengeHhdUc = $tanRequest->getChallengeHhdUc();
-                $imageInfo = $this->extractChallengeImage($challengeHhdUc);
-                if ($imageInfo) {
-                    $result['challengeImage'] = base64_encode($imageInfo['imageData']);
-                    $result['challengeMimeType'] = $imageInfo['mimeType'];
-                    $result['challengeType'] = 'phototan';
-                }
-
+            if (!$this->fints->checkDecoupledSubmission($action)) {
+                // Not confirmed yet. php-fints requires persisting the instance and the action again after each check.
+                $result = $this->tanRequired($action, $step);
+                $result['pending'] = true;
                 return $result;
             }
 
-            // No TAN needed - process statements
-            $this->clearState();
-            $statement = $getStatement->getStatement();
-            return $this->processStatements($statement ? array($statement) : array());
+            if ($action->needsTan()) {
+                return $this->tanRequired($action, $step);
+            }
 
-        } catch (\Exception $e) {
+            return $this->continueAfterTan($action, $step);
+        } catch (\Throwable $e) {
             $this->clearState();
             return array('success' => false, 'error' => $e->getMessage());
         }
+    }
+
+    /**
+     * Cancel a sync that waits for a TAN or a confirmation in the banking app
+     *
+     * @return array Status array
+     */
+    public function cancelSync()
+    {
+        $this->clearState();
+        return array('success' => true);
+    }
+
+    /**
+     * Pick the TAN mode: app based modes first (photoTAN, pushTAN, DKB App, SecureGo plus, they need no extra
+     * device), then any mode with a confirmation on another device, else the first one the bank offers
+     *
+     * @param \Fhp\Model\TanMode[] $tanModes TAN modes available to the user, indexed by their IDs
+     * @return \Fhp\Model\TanMode
+     */
+    private function chooseTanMode($tanModes)
+    {
+        foreach ($tanModes as $mode) {
+            $modeName = strtolower($mode->getName());
+            foreach (array('photo', 'push', 'app', 'securego') as $hint) {
+                if (strpos($modeName, $hint) !== false) {
+                    return $mode;
+                }
+            }
+        }
+        foreach ($tanModes as $mode) {
+            if ($mode->isDecoupled()) {
+                return $mode;
+            }
+        }
+        return reset($tanModes);
+    }
+
+    /**
+     * Restore the connection and the pending action of this session after a TAN step
+     *
+     * @return array|null array($action, $step), or null with $this->error set
+     */
+    private function restoreState()
+    {
+        $pin = isset($_SESSION[self::SESSION_KEY . '_pin']) ? $_SESSION[self::SESSION_KEY . '_pin'] : null;
+        $accountId = isset($_SESSION[self::SESSION_KEY . '_account_id']) ? $_SESSION[self::SESSION_KEY . '_account_id'] : null;
+        $persistedInstance = isset($_SESSION[self::SESSION_KEY . '_persisted']) ? $_SESSION[self::SESSION_KEY . '_persisted'] : null;
+        $serializedAction = isset($_SESSION[self::SESSION_KEY . '_action']) ? $_SESSION[self::SESSION_KEY . '_action'] : null;
+        $step = isset($_SESSION[self::SESSION_KEY . '_step']) ? $_SESSION[self::SESSION_KEY . '_step'] : null;
+
+        if (!$pin || !$accountId || !$persistedInstance || !$serializedAction || !$step) {
+            $this->error = 'Session expired. Please start again.';
+            return null;
+        }
+
+        $this->account = $this->loadAccount($accountId);
+        if (!$this->account) {
+            $this->error = 'Account not found';
+            return null;
+        }
+
+        // Reinitialize connection with persisted state
+        // Note: Do NOT call getTanModes() or selectTanMode() here!
+        // The persisted state already contains the TAN mode selection.
+        // Calling these methods would start a new dialog and break the signature.
+        if (!$this->initConnection($this->account, $pin, $persistedInstance)) {
+            return null;
+        }
+
+        return array(unserialize($serializedAction), $step);
+    }
+
+    /**
+     * @param int $accountId FinTS account id
+     * @return FintsAccount|null
+     */
+    protected function loadAccount($accountId)
+    {
+        $account = new FintsAccount($this->db);
+        return $account->fetch($accountId) > 0 ? $account : null;
+    }
+
+    /**
+     * Keep the pending action for the next request and tell the page what the bank asks for: a TAN (with the
+     * photoTAN image if there is one) or a confirmation in the banking app
+     *
+     * @param \Fhp\BaseAction $action Action waiting for the TAN or the confirmation
+     * @param string $step login, accounts or statement
+     * @return array Status array
+     */
+    private function tanRequired($action, $step)
+    {
+        $_SESSION[self::SESSION_KEY . '_persisted'] = $this->fints->persist();
+        $_SESSION[self::SESSION_KEY . '_action'] = serialize($action);
+        $_SESSION[self::SESSION_KEY . '_step'] = $step;
+
+        $tanRequest = $action->getTanRequest();
+        $result = array(
+            'success' => true,
+            'needsTan' => true,
+            'step' => $step,
+            'challenge' => $tanRequest->getChallenge(),
+            'tanMediumName' => $tanRequest->getTanMediumName(),
+        );
+
+        $tanMode = $this->fints->getSelectedTanMode();
+        if ($tanMode && $tanMode->isDecoupled()) {
+            // Confirmation in the banking app: the page asks the bank again until it is confirmed
+            $result['decoupled'] = true;
+            $result['tanModeName'] = $tanMode->getName();
+            $result['autoPoll'] = $tanMode->allowsAutomatedPolling();
+            $result['firstCheckDelay'] = max(1, (int) $tanMode->getFirstDecoupledCheckDelaySeconds());
+            $result['checkInterval'] = max(2, (int) $tanMode->getPeriodicDecoupledCheckDelaySeconds());
+            $result['maxChecks'] = (int) $tanMode->getMaxDecoupledChecks();
+            return $result;
+        }
+
+        // Extract and encode challenge image
+        $challengeHhdUc = $tanRequest->getChallengeHhdUc();
+        $imageInfo = $this->extractChallengeImage($challengeHhdUc);
+        if ($imageInfo) {
+            $result['challengeImage'] = base64_encode($imageInfo['imageData']);
+            $result['challengeMimeType'] = $imageInfo['mimeType'];
+            $result['challengeType'] = 'phototan';
+        }
+
+        return $result;
+    }
+
+    /**
+     * Continue after the bank accepted the TAN or the confirmation
+     *
+     * @param \Fhp\BaseAction $action Completed action
+     * @param string $step login, accounts or statement
+     * @return array Status array
+     */
+    private function continueAfterTan($action, $step)
+    {
+        if ($step === 'login') {
+            return $this->fetchAccounts();
+        }
+        if ($step === 'accounts') {
+            return $this->fetchStatements($action->getAccounts());
+        }
+
+        $this->clearState();
+        $statement = $action->getStatement();
+        return $this->processStatements($statement ? array($statement) : array());
+    }
+
+    /**
+     * Get the SEPA accounts of the user, then the statements
+     *
+     * @return array Status array
+     */
+    private function fetchAccounts()
+    {
+        $getSepaAccounts = \Fhp\Action\GetSEPAAccounts::create();
+        $this->fints->execute($getSepaAccounts);
+
+        if ($getSepaAccounts->needsTan()) {
+            return $this->tanRequired($getSepaAccounts, 'accounts');
+        }
+
+        return $this->fetchStatements($getSepaAccounts->getAccounts());
+    }
+
+    /**
+     * Get the statements of the configured account (matched by IBAN, else the first account)
+     *
+     * @param \Fhp\Model\SEPAAccount[] $sepaAccounts Accounts of the user at the bank
+     * @return array Status array
+     */
+    private function fetchStatements($sepaAccounts)
+    {
+        if (!$sepaAccounts || count($sepaAccounts) == 0) {
+            $this->clearState();
+            return array('success' => false, 'error' => 'No accounts found at bank');
+        }
+
+        // Find matching account
+        $targetAccount = null;
+        foreach ($sepaAccounts as $sepaAccount) {
+            if ($this->account->iban && $sepaAccount->getIban() === $this->account->iban) {
+                $targetAccount = $sepaAccount;
+                break;
+            }
+        }
+        if (!$targetAccount) {
+            $targetAccount = reset($sepaAccounts);
+        }
+
+        // Store selected account IBAN
+        $_SESSION[self::SESSION_KEY . '_target_iban'] = $targetAccount->getIban();
+
+        // Get date range from session
+        $fromDateStr = isset($_SESSION[self::SESSION_KEY . '_from_date']) ? $_SESSION[self::SESSION_KEY . '_from_date'] : '-30 days';
+        $toDateStr = isset($_SESSION[self::SESSION_KEY . '_to_date']) ? $_SESSION[self::SESSION_KEY . '_to_date'] : null;
+
+        $fromDate = new \DateTime($fromDateStr);
+        $toDate = $toDateStr ? new \DateTime($toDateStr) : new \DateTime();
+
+        // Get statements
+        $getStatement = \Fhp\Action\GetStatementOfAccount::create($targetAccount, $fromDate, $toDate);
+        $this->fints->execute($getStatement);
+
+        if ($getStatement->needsTan()) {
+            return $this->tanRequired($getStatement, 'statement');
+        }
+
+        // No TAN needed - process statements
+        $this->clearState();
+        $statement = $getStatement->getStatement();
+        return $this->processStatements($statement ? array($statement) : array());
     }
 
     /**
@@ -527,7 +548,7 @@ class FintsService
      * @param array $statementOfAccounts Array of StatementOfAccount objects
      * @return array Status array
      */
-    private function processStatements($statementOfAccounts)
+    protected function processStatements($statementOfAccounts)
     {
         $imported = 0;
         $skipped = 0;

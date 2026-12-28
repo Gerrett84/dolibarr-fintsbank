@@ -132,3 +132,12 @@ ErrorUnmatchBankLineReconciled=Zuordnung kann nicht aufgehoben werden: Die Bankb
 ErrorUnmatchBankLineInAccounting=Zuordnung kann nicht aufgehoben werden: Die Bankbuchung wurde bereits in die Buchhaltung übernommen.
 AssignRemainder=Restbetrag weiteren Rechnungen zuordnen
 Remainder=Rest
+
+# 2.5.0: confirmation in the banking app (decoupled TAN modes, e.g. DKB App)
+ConfirmInApp=Bitte in der App bestätigen
+ConfirmInAppHelp=Ihre Bank hat eine Freigabe an Ihre Banking-App geschickt. Bitte öffnen Sie die App und bestätigen Sie den Vorgang, der Abruf geht danach von selbst weiter.
+WaitingForAppConfirmation=Warte auf die Bestätigung in der App …
+CheckingAppConfirmation=Frage bei der Bank nach …
+IHaveConfirmedInApp=Ich habe in der App bestätigt
+AppConfirmationNotYet=Die Bank meldet noch keine Bestätigung. Bitte in der App bestätigen und dann erneut auf „Ich habe in der App bestätigt“ klicken.
+AppConfirmationTimeout=Noch keine Bestätigung. Bitte in der App bestätigen und dann auf „Ich habe in der App bestätigt“ klicken.
