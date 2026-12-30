@@ -610,6 +610,31 @@ class FintsTransaction extends CommonObject
     }
 
     /**
+     * Mark the bank line as reconciled: it came from the bank itself and now has its invoice.
+     * The statement number starts with FINTS-, which tells our mark from a manual one.
+     *
+     * @param User $user User
+     * @return int 1 done, 0 nothing to do, <0 on error ($this->error set)
+     */
+    public function reconcileBankLine($user)
+    {
+        require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/account.class.php';
+
+        $line = new AccountLine($this->db);
+        if (!($this->fk_bank_line > 0) || $line->fetch($this->fk_bank_line) <= 0 || $line->rappro) {
+            return 0;
+        }
+        if (empty($line->num_releve)) {
+            $line->num_releve = 'FINTS-'.dol_print_date($this->booking_date, '%Y-%m-%d');
+        }
+        if ($line->update_conciliation($user, 0, 1) < 0) {
+            $this->error = implode(', ', $line->errors);
+            return -1;
+        }
+        return 1;
+    }
+
+    /**
      * Remove the payments this transaction created (when a match is undone), so the
      * invoices are open again and a new assignment does not pay them twice. The bank
      * line itself is kept. Refused when the bank line is reconciled or already
@@ -631,8 +656,12 @@ class FintsTransaction extends CommonObject
             $payments[(int) $o->fk_paiement] = ($o->invoice_type === 'supplier') ? 'supplier' : 'customer';
         }
         if ($bankLine > 0) {
-            $chk = $this->db->query("SELECT rappro FROM ".MAIN_DB_PREFIX."bank WHERE rowid = ".$bankLine);
+            $chk = $this->db->query("SELECT rappro, num_releve FROM ".MAIN_DB_PREFIX."bank WHERE rowid = ".$bankLine);
+            // Our own FINTS- mark is lifted again below, a manual reconciliation stays untouched
             if ($chk && ($o = $this->db->fetch_object($chk)) && (int) $o->rappro > 0) {
+                $ownMark = strpos((string) $o->num_releve, 'FINTS-') === 0;
+            }
+            if (!empty($o->rappro) && empty($ownMark)) {
                 $this->error = 'BankLineReconciled';
                 return -1;
             }
@@ -649,6 +678,14 @@ class FintsTransaction extends CommonObject
 
         $removed = 0;
         $this->db->begin();
+        if (!empty($ownMark) && !getDolGlobalInt('FINTSBANK_AUTO_RECONCILE')) {
+            // With the setting on, imported lines stay reconciled with or without invoice
+            if (!$this->db->query("UPDATE ".MAIN_DB_PREFIX."bank SET rappro = 0, num_releve = NULL, fk_user_rappro = NULL WHERE rowid = ".$bankLine)) {
+                $this->db->rollback();
+                $this->error = $this->db->lasterror();
+                return -1;
+            }
+        }
         foreach ($payments as $pid => $type) {
             $linkTable = ($type === 'supplier') ? 'paiementfourn_facturefourn' : 'paiement_facture';
             $payTable = ($type === 'supplier') ? 'paiementfourn' : 'paiement';

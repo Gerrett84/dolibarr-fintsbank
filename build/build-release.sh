@@ -45,6 +45,10 @@ echo "==> Installing production Composer dependencies..."
     COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction
 )
 
+# The libraries ship sample scripts; keep the whole folder away from the web
+rm -rf "$BUILD_DIR/$MODULE"/vendor/nemiah/php-fints/Samples "$BUILD_DIR/$MODULE"/vendor/nemiah/php-fints/prettify_*.php
+printf 'Require all denied\n' > "$BUILD_DIR/$MODULE/vendor/.htaccess"
+
 echo "==> Packing ZIP..."
 OUT_FILE="$OUT_DIR/$MODULE-$VERSION.zip"
 php "$REPO_ROOT/build/make_zip.php" "$BUILD_DIR/$MODULE" "$OUT_FILE"

@@ -54,6 +54,36 @@ $page = GETPOST('page', 'int') ?: 0;
 $limit = GETPOST('limit', 'int') ?: 50;
 $offset = $page * $limit;
 
+// Only known filter values: $status is used in links
+if (!in_array($status, array('', 'new', 'matched', 'imported', 'ignored'), true)) {
+    $status = '';
+}
+
+// Everything that changes data needs the sync right
+$canWrite = (bool) $user->rights->fintsbank->sync;
+$writeActions = array('ignore', 'unignore', 'import', 'automatch', 'match', 'unmatch', 'splitmatch', 'deleteall', 'automatchall', 'importall');
+if (in_array($action, $writeActions, true)) {
+    if (!$canWrite) {
+        accessforbidden();
+    }
+}
+
+/**
+ * Reconcile the bank line of an assigned transaction (read again, the assignment may have created it)
+ *
+ * @param DoliDB $db Database
+ * @param User $user User
+ * @param int $transId Transaction id
+ * @return void
+ */
+function fintsReconcile($db, $user, $transId)
+{
+    $trans = new FintsTransaction($db);
+    if ($trans->fetch($transId) > 0 && $trans->reconcileBankLine($user) < 0) {
+        setEventMessages($trans->error, null, 'warnings');
+    }
+}
+
 /*
  * Actions
  */
@@ -251,6 +281,8 @@ if ($action == 'match' && GETPOST('trans_id', 'int') && GETPOST('invoice_id', 'i
                     if (!($trans->fk_facture > 0)) {
                         $trans->linkToInvoice($invoiceId);
                     }
+                    // linkToInvoice() leaves an imported transaction on "imported"
+                    $trans->setStatus(FintsTransaction::STATUS_MATCHED);
                     if ($facture->socid > 0) {
                         $trans->linkToThirdParty($facture->socid);
                     }
@@ -320,6 +352,8 @@ if ($action == 'match' && GETPOST('trans_id', 'int') && GETPOST('invoice_id', 'i
                     if (!($trans->fk_facture > 0)) {
                         $trans->linkToInvoice($invoiceId);
                     }
+                    // linkToInvoice() leaves an imported transaction on "imported"
+                    $trans->setStatus(FintsTransaction::STATUS_MATCHED);
                     if ($facture->socid > 0) {
                         $trans->linkToThirdParty($facture->socid);
                     }
@@ -338,6 +372,7 @@ if ($action == 'match' && GETPOST('trans_id', 'int') && GETPOST('invoice_id', 'i
             $db->rollback();
         } else {
             $db->commit();
+            fintsReconcile($db, $user, $trans->id);
         }
     }
 }
@@ -381,13 +416,22 @@ if ($action == 'splitmatch' && GETPOST('trans_id', 'int')) {
             $splitError = $langs->trans("ErrorTransactionAlreadyAssigned");
         } elseif (is_array($splitData)) {
             $sum = 0;
+            $perInvoice = array();
             foreach ($splitData as $chk) {
-                $chkAmount = (float) ($chk['amount'] ?? 0);
+                $chkAmount = is_array($chk) ? (float) ($chk['amount'] ?? 0) : 0;
+                // A negative part would hide an overpayment in the total
+                if ($chkAmount <= 0) {
+                    $splitError = $langs->trans("ErrorInvalidSplitData");
+                    break;
+                }
                 $sum += $chkAmount;
+                // The same invoice listed twice counts as one amount
+                $key = ($chk['invoice_type'] ?? '').'-'.(int) ($chk['invoice_id'] ?? 0);
+                $perInvoice[$key] = ($perInvoice[$key] ?? 0) + $chkAmount;
                 $chkInv = (isset($chk['invoice_type']) && $chk['invoice_type'] === 'supplier') ? new FactureFournisseur($db) : new Facture($db);
                 if ($chkInv->fetch((int) ($chk['invoice_id'] ?? 0)) > 0) {
                     $open = (float) $chkInv->total_ttc - (float) $chkInv->getSommePaiement();
-                    if (!empty($chkInv->paye) || $chkAmount > $open + 0.01) {
+                    if (!empty($chkInv->paye) || $perInvoice[$key] > $open + 0.01) {
                         $splitError = $langs->trans("ErrorSplitExceedsInvoice", $chkInv->ref, price($open));
                         break;
                     }
@@ -509,6 +553,7 @@ if ($action == 'splitmatch' && GETPOST('trans_id', 'int')) {
                 $sql .= ", date_match = '".$db->idate(dol_now())."' WHERE rowid = ".(int)$trans->id;
                 $db->query($sql);
                 $db->commit();
+                fintsReconcile($db, $user, $trans->id);
                 setEventMessages($langs->trans("SplitPaymentsCreated"), null, 'mesgs');
             } else {
                 $db->rollback();
@@ -982,7 +1027,7 @@ if (count($transactions) > 0) {
         print dol_trunc(dol_escape_htmltag($trans->description), 60);
         print '</span>';
         if ($trans->booking_text) {
-            print '<br><small class="opacitymedium">'.$trans->booking_text.'</small>';
+            print '<br><small class="opacitymedium">'.dol_escape_htmltag($trans->booking_text).'</small>';
         }
         print '</td>';
 
@@ -1006,18 +1051,21 @@ if (count($transactions) > 0) {
             print '<a href="'.$_SERVER["PHP_SELF"].'?action=ignore&trans_id='.$trans->id.'&id='.$id.'&status='.$status.'&token='.newToken().'" title="'.$langs->trans("IgnoreTransaction").'">';
             print img_picto($langs->trans("IgnoreTransaction"), 'disable');
             print '</a>';
-        } elseif ($trans->status == 'matched') {
+        } elseif ($trans->status == 'matched' || ($trans->status == 'imported' && $trans->fk_facture > 0 && count($trans->getInvoiceAssignments()) > 0)) {
+            // Also rows left on "imported" by earlier versions, so they can be undone
+            // Money going out belongs to supplier invoices
+            $invoiceCard = DOL_URL_ROOT.($trans->amount > 0 ? '/compta/facture/card.php' : '/fourn/facture/card.php');
             // Check for split assignments
             $assignments = $trans->getInvoiceAssignments();
             if (count($assignments) > 1) {
                 // Multiple invoices (split)
                 foreach ($assignments as $asgn) {
-                    print '<a href="'.DOL_URL_ROOT.'/compta/facture/card.php?facid='.$asgn['fk_facture'].'" title="'.$langs->trans("ViewInvoice").': '.dol_escape_htmltag($asgn['ref']).'">';
+                    print '<a href="'.$invoiceCard.'?facid='.$asgn['fk_facture'].'" title="'.$langs->trans("ViewInvoice").': '.dol_escape_htmltag($asgn['ref']).'">';
                     print img_picto($langs->trans("ViewInvoice"), 'bill', 'class="paddingright"');
                     print '</a>';
                 }
             } elseif ($trans->fk_facture > 0) {
-                print '<a href="'.DOL_URL_ROOT.'/compta/facture/card.php?facid='.$trans->fk_facture.'" title="'.$langs->trans("ViewInvoice").'">';
+                print '<a href="'.$invoiceCard.'?facid='.$trans->fk_facture.'" title="'.$langs->trans("ViewInvoice").'">';
                 print img_picto($langs->trans("ViewInvoice"), 'bill', 'class="paddingright"');
                 print '</a>';
             }
@@ -1066,7 +1114,7 @@ if (count($transactions) > 0) {
                     foreach ($potentialMatches as $match) {
                         print '<a href="'.$_SERVER["PHP_SELF"].'?action=match&trans_id='.$trans->id.'&invoice_id='.$match['id'].'&id='.$id.'&status='.$status.'&token='.newToken().'" class="match-item" style="display:block; padding:3px 5px; text-decoration:none; color:#333;">';
                         print '<strong>'.$match['ref'].'</strong> - '.price($match['amount'], 0, $langs, 1, -1, 2).'<br>';
-                        print '<small>'.$match['thirdparty'].'</small>';
+                        print '<small>'.dol_escape_htmltag($match['thirdparty']).'</small>';
                         print '</a>';
                     }
                     print '</div>';
