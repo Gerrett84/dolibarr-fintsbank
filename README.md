@@ -1,6 +1,6 @@
 # Dolibarr FinTS Bank Module
 
-**Version 2.5.0** | Automatischer Kontoabruf per FinTS/HBCI
+**Version 2.5.1** | Automatischer Kontoabruf per FinTS/HBCI
 
 [![Dolibarr](https://img.shields.io/badge/Dolibarr-18.0%2B-blue.svg)](https://www.dolibarr.org)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
@@ -212,6 +212,14 @@ Bei der Zuordnung wird automatisch:
 ---
 
 ## Changelog
+
+### v2.5.1 (2026-12-30)
+**Bitte aktualisieren** – behebt fehlende Umsätze und Sicherheitslücken.
+- **Umsätze werden per CAMT abgerufen** (MT940 nur noch, wenn die Bank kein CAMT anbietet). Manche Banken liefern im MT940 nicht alle Buchungen. Bereits gespeicherte Umsätze werden auch nach dem Formatwechsel erkannt; zwei identische Zahlungen an einem Tag bleiben beide erhalten.
+- **„Synchronisieren ab“** steht jetzt eine Woche vor dem neuesten gespeicherten Umsatz, damit nachträglich gebuchte Umsätze nicht durchrutschen.
+- **Zugeordnete Buchungen werden abgeglichen** (Auszugsnummer `FINTS-` + Buchungsdatum). „Zurücknehmen“ hebt diesen Abgleich wieder auf; von Hand abgeglichene Buchungen bleiben unangetastet.
+- Nach der Einzelzuordnung fehlten „Zurücknehmen“ und „Rest zuordnen“; bei Ausgängen führte das Rechnungssymbol zur falschen Rechnung.
+- **Sicherheit:** Schreibende Aktionen verlangen jetzt das Recht „Bankkonten synchronisieren“ (vorher genügte Lesen); Aufteilungen mit negativen oder doppelten Beträgen werden abgelehnt; Banktexte werden entschärft; FinTS-Adressen nur noch mit `https://`; Bibliotheks- und Build-Ordner sind per Web gesperrt.
 
 ### v2.5.0 (2026-12-28)
 - **Freigabe in der Banking-App** - Banken mit App-Freigabe statt TAN-Eingabe (z. B. DKB-App) werden unterstützt: Die Abrufseite zeigt „Bitte in der App bestätigen“, fragt im Takt der Bank nach, ob bestätigt wurde, und setzt den Abruf danach selbst fort. Zusätzlich gibt es den Knopf „Ich habe in der App bestätigt“; „Abbrechen“ verwirft den Abruf auch auf dem Server.

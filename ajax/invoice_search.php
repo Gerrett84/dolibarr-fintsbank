@@ -19,7 +19,7 @@ dol_include_once('/fintsbank/class/fintstransaction.class.php');
 
 header('Content-Type: application/json');
 
-if (!$user->rights->fintsbank->read) {
+if (!$user->rights->fintsbank->sync) {
     print json_encode(array());
     exit;
 }

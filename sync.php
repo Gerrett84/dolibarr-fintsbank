@@ -140,7 +140,15 @@ if ($id > 0) {
 
     print '<div style="margin: 20px 0;">';
     print '<label><strong>'.$langs->trans("SyncFromDate").':</strong></label><br>';
+    // Banks list some bookings days later under an earlier date, so always overlap: start a
+    // week before the newest stored booking (or the last sync), known ones are skipped
     $defaultFrom = $currentAccount->last_sync ? $currentAccount->last_sync : (dol_now() - 30*24*60*60);
+    $resql = $db->query("SELECT MAX(booking_date) as d FROM ".MAIN_DB_PREFIX."fintsbank_transaction WHERE fk_fintsbank_account = ".((int) $currentAccount->id));
+    if ($resql && ($obj = $db->fetch_object($resql)) && $obj->d) {
+        $defaultFrom = min($defaultFrom, $db->jdate($obj->d));
+    }
+    // Beyond 90 days banks ask for extra confirmation
+    $defaultFrom = max($defaultFrom - 7*24*60*60, dol_now() - 89*24*60*60);
     print '<input type="date" id="sync_from" value="'.date('Y-m-d', $defaultFrom).'" class="flat" style="padding: 8px;">';
     print '</div>';
 

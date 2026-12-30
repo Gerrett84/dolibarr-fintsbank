@@ -1,0 +1,4 @@
+# Version details of the bundled libraries are nobody's business
+<FilesMatch "^composer\.(json|lock)$">
+    Require all denied
+</FilesMatch>

@@ -128,7 +128,7 @@ if (!$user->rights->fintsbank->sync) {
 $token = GETPOST('token', 'alpha');
 $sessionToken = isset($_SESSION['newtoken']) ? $_SESSION['newtoken'] : (isset($_SESSION['token']) ? $_SESSION['token'] : '');
 if (empty($token) || $token != $sessionToken) {
-    dol_syslog("FinTS CSRF check failed: received=$token, session=$sessionToken", LOG_WARNING);
+    dol_syslog("FinTS CSRF check failed", LOG_WARNING);
     fintsJsonOut(array('success' => false, 'error' => 'Invalid security token'));
 }
 

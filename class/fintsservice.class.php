@@ -85,6 +85,39 @@ class FintsService
     }
 
     /**
+     * CAMT delivers bank codes such as "NDDT+105+97186" instead of a booking text. Translate the
+     * German business transaction code, the payment type of the bank line is derived from the text.
+     *
+     * @param string|null $v Booking text or code
+     * @return string|null
+     */
+    public static function bookingText($v)
+    {
+        if (!is_string($v) || !preg_match('/^N[A-Z]{3}\+(\d{3})/', $v, $m)) {
+            return $v;
+        }
+        $texts = array(
+            '104' => 'SEPA-Firmenlastschrift', '105' => 'SEPA-Basislastschrift', '106' => 'Kartenzahlung',
+            '107' => 'Lastschrift (ELV)', '116' => 'SEPA-Überweisung', '117' => 'SEPA-Dauerauftrag',
+            '152' => 'SEPA-Dauerauftragsgutschrift', '153' => 'SEPA-Lohn/Gehalt', '166' => 'SEPA-Gutschrift',
+            '808' => 'Entgelt', '809' => 'Entgelt', '814' => 'Zinsen',
+        );
+        return isset($texts[$m[1]]) ? $texts[$m[1]].' ('.$v.')' : $v;
+    }
+
+    /**
+     * Neutralise markup in texts chosen by the other party of a transfer: "<img" becomes
+     * "< img", which no browser reads as a tag. These texts are copied into Dolibarr fields.
+     *
+     * @param string|null $v Text
+     * @return string|null
+     */
+    public static function plainText($v)
+    {
+        return is_string($v) ? preg_replace('/<(?=[A-Za-z\/!?])/', '< ', $v) : $v;
+    }
+
+    /**
      * Initialize FinTS connection
      *
      * @param FintsAccount $account Account configuration
@@ -104,6 +137,12 @@ class FintsService
         // Validate inputs
         if (empty($account->fints_url)) {
             $this->error = 'FinTS URL is not configured';
+            return false;
+        }
+
+        // PIN and account data must never travel unencrypted
+        if (stripos($account->fints_url, 'https://') !== 0) {
+            $this->error = 'FinTS URL must start with https://';
             return false;
         }
         if (empty($account->bank_code) || !preg_match('/^[0-9]{8}$/', $account->bank_code)) {
@@ -472,6 +511,9 @@ class FintsService
         }
 
         $this->clearState();
+        if ($action instanceof \Fhp\Action\GetStatementOfAccountXML) {
+            return $this->processCamt($action);
+        }
         $statement = $action->getStatement();
         return $this->processStatements($statement ? array($statement) : array());
     }
@@ -528,7 +570,20 @@ class FintsService
         $fromDate = new \DateTime($fromDateStr);
         $toDate = $toDateStr ? new \DateTime($toDateStr) : new \DateTime();
 
-        // Get statements
+        // Ask for CAMT first: some banks (Commerzbank) leave bookings out of the old MT940 format
+        dol_syslog('FinTS statement request from '.$fromDate->format('Y-m-d').' to '.$toDate->format('Y-m-d'), LOG_INFO);
+        try {
+            $camt = \Fhp\Action\GetStatementOfAccountXML::create($targetAccount, $fromDate, $toDate);
+            $this->fints->execute($camt);
+            if ($camt->needsTan()) {
+                return $this->tanRequired($camt, 'statement');
+            }
+            $this->clearState();
+            return $this->processCamt($camt);
+        } catch (\Fhp\UnsupportedException $e) {
+            dol_syslog('FinTS: no CAMT from this bank, using MT940', LOG_INFO);
+        }
+
         $getStatement = \Fhp\Action\GetStatementOfAccount::create($targetAccount, $fromDate, $toDate);
         $this->fints->execute($getStatement);
 
@@ -540,6 +595,22 @@ class FintsService
         $this->clearState();
         $statement = $getStatement->getStatement();
         return $this->processStatements($statement ? array($statement) : array());
+    }
+
+    /**
+     * Import the transactions of a CAMT answer
+     *
+     * @param \Fhp\Action\GetStatementOfAccountXML $action Completed action
+     * @return array Status array
+     */
+    protected function processCamt($action)
+    {
+        $xml = $action->getBookedXML();
+        if (empty($xml)) {
+            return $this->processStatements(array());
+        }
+        $parser = new \Fhp\CAMT\CAMT();
+        return $this->processStatements(array(\Fhp\Model\StatementOfAccount\StatementOfAccount::fromCAMTArray($parser->parse($xml))));
     }
 
     /**
@@ -564,6 +635,7 @@ class FintsService
                 );
             }
 
+            $found = array();
             // StatementOfAccount contains Statements (daily), each Statement contains Transactions
             foreach ($statementOfAccounts as $statementOfAccount) {
                 // Get daily statements from the StatementOfAccount
@@ -580,12 +652,6 @@ class FintsService
                             $transaction->getDescription1() .
                             $transaction->getAccountNumber()
                         );
-
-                        // Check if exists
-                        if ($fintsTransaction->fetchByTransactionId($fintsTransaction->transaction_id, $this->account->id)) {
-                            $skipped++;
-                            continue;
-                        }
 
                         // Fill data
                         $fintsTransaction->booking_date = $transaction->getBookingDate()->getTimestamp();
@@ -605,17 +671,27 @@ class FintsService
                         }
                         $fintsTransaction->amount = $amount;
                         $fintsTransaction->currency = 'EUR';
-                        $fintsTransaction->name = $transaction->getName();
+                        $fintsTransaction->name = self::plainText($transaction->getName());
                         $fintsTransaction->iban = $transaction->getAccountNumber();
                         $fintsTransaction->bic = $transaction->getBankCode();
-                        $fintsTransaction->description = $transaction->getDescription1() . ' ' . $transaction->getDescription2();
-                        $fintsTransaction->booking_text = $transaction->getBookingText();
-                        $fintsTransaction->end_to_end_id = $transaction->getEndToEndID();
+                        $fintsTransaction->description = self::plainText($transaction->getDescription1() . ' ' . $transaction->getDescription2());
+                        $fintsTransaction->booking_text = self::plainText(self::bookingText($transaction->getBookingText()));
+                        $fintsTransaction->end_to_end_id = self::plainText($transaction->getEndToEndID());
 
-                        if ($fintsTransaction->create() > 0) {
-                            $imported++;
-                        }
+                        $found[] = $fintsTransaction;
                     }
+                }
+            }
+
+            // Compare everything with the stored rows before inserting anything
+            foreach ($this->withoutKnown($found, $skipped) as $fintsTransaction) {
+                // Two identical bookings on one day have the same fingerprint, which must be unique
+                $probe = new FintsTransaction($this->db);
+                for ($n = 2; $probe->fetchByTransactionId($fintsTransaction->transaction_id, $this->account->id); $n++) {
+                    $fintsTransaction->transaction_id = md5($fintsTransaction->transaction_id.'-'.$n);
+                }
+                if ($fintsTransaction->create() > 0) {
+                    $imported++;
                 }
             }
 
@@ -628,11 +704,54 @@ class FintsService
                 'imported' => $imported,
                 'skipped' => $skipped,
                 'message' => sprintf('%d Transaktionen importiert, %d bereits vorhanden', $imported, $skipped)
+                    .($imported + $skipped == 0 ? '. Die Bank hat für den abgefragten Zeitraum keine Umsätze geliefert.' : '')
             );
 
         } catch (\Exception $e) {
             return array('success' => false, 'error' => $e->getMessage());
         }
+    }
+
+    /**
+     * Sort out bookings that are already stored. First by their fingerprint; then by day and
+     * amount, because CAMT and MT940 word purpose and counter account differently. Each stored
+     * row accounts for one booking only, so a second payment of the same amount still comes in.
+     *
+     * @param FintsTransaction[] $found Bookings sent by the bank
+     * @param int $skipped Counter of known bookings (in/out)
+     * @return FintsTransaction[] Bookings to insert
+     */
+    protected function withoutKnown($found, &$skipped)
+    {
+        $table = MAIN_DB_PREFIX.'fintsbank_transaction';
+        $account = (int) $this->account->id;
+        $used = array(0);
+        $open = array();
+        foreach ($found as $t) {
+            $sql = "SELECT rowid FROM ".$table." WHERE fk_fintsbank_account = ".$account;
+            $sql .= " AND transaction_id = '".$this->db->escape($t->transaction_id)."' AND rowid NOT IN (".implode(',', $used).") LIMIT 1";
+            $res = $this->db->query($sql);
+            if ($res && ($o = $this->db->fetch_object($res))) {
+                $used[] = (int) $o->rowid;
+                $skipped++;
+            } else {
+                $open[] = $t;
+            }
+        }
+        $new = array();
+        foreach ($open as $t) {
+            $sql = "SELECT rowid FROM ".$table." WHERE fk_fintsbank_account = ".$account;
+            $sql .= " AND DATE(booking_date) = '".substr($this->db->idate($t->booking_date), 0, 10)."'";
+            $sql .= " AND ROUND(amount, 2) = ".round((float) $t->amount, 2)." AND rowid NOT IN (".implode(',', $used).") ORDER BY rowid LIMIT 1";
+            $res = $this->db->query($sql);
+            if ($res && ($o = $this->db->fetch_object($res))) {
+                $used[] = (int) $o->rowid;
+                $skipped++;
+            } else {
+                $new[] = $t;
+            }
+        }
+        return $new;
     }
 
     /**
